@@ -1,12 +1,11 @@
 import asyncio
 import logging
-from collections.abc import Iterator
 
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import ValidationError
 from telegram import BotCommand, InputFile, Message, Update
 from telegram.constants import ChatAction, MessageLimit
-from telegram.error import BadRequest, TelegramError
+from telegram.error import BadRequest, EndPointNotFound, TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from .artifacts import FORMATS, ArtifactError, TableFile, artifact_name, render_table, render_text, resolve_pdf_font
@@ -16,6 +15,7 @@ from .openai_service import OpenAIService, image_data_url
 
 LOG = logging.getLogger(__name__)
 IMAGE_LIMIT = 15 * 1024 * 1024
+RICH_MESSAGE_MAX_LENGTH = 32_768
 
 HELP = (
     "🐷 Я PigAI. Напиши вопрос или пришли фото с подписью.\n\n"
@@ -27,21 +27,22 @@ HELP = (
 )
 
 
-def text_chunks(text: str) -> Iterator[str]:
-    start = width = 0
-    for index, char in enumerate(text):
-        units = 2 if ord(char) > 0xFFFF else 1
-        if width + units > MessageLimit.MAX_TEXT_LENGTH:
-            yield text[start:index]
-            start, width = index, 0
-        width += units
-    if start < len(text):
-        yield text[start:]
+async def reply_formatted(message: Message, markdown: str) -> None:
+    if len(markdown) <= RICH_MESSAGE_MAX_LENGTH:
+        payload = {"chat_id": message.chat_id, "rich_message": {"markdown": markdown}}
+        if message.is_topic_message:
+            payload["message_thread_id"] = message.message_thread_id
+        try:
+            await message.get_bot().do_api_request("sendRichMessage", api_kwargs=payload)
+        except (BadRequest, EndPointNotFound) as error:
+            LOG.warning("Telegram rejected Rich Markdown (%s)", type(error).__name__)
+        else:
+            return
 
-
-async def reply_in_parts(message: Message, text: str) -> None:
-    for part in text_chunks(text):
-        await message.reply_text(part)
+    if len(markdown.encode("utf-16-le")) // 2 <= MessageLimit.MAX_TEXT_LENGTH:
+        await message.reply_text(markdown)
+    else:
+        await message.reply_document(InputFile(markdown.encode("utf-8"), filename="pigai-answer.md"))
 
 
 class PigAI:
@@ -95,10 +96,12 @@ class PigAI:
         image_url: str | None = None,
     ) -> None:
         history: History = context.user_data.get("history", [])
-        answer = await self.ai.answer(history, prompt, image_url)
-        await reply_in_parts(message, answer)
+        answer, incomplete = await self.ai.answer(history, prompt, image_url)
+        await reply_formatted(message, answer)
         history_prompt = f"[К сообщению было приложено фото] {prompt}" if image_url else prompt
         context.user_data["history"] = remember_turn(history, history_prompt, answer)
+        if incomplete:
+            await message.reply_text("Ответ прервался. Попробуй уточнить или сократить запрос.")
 
     async def image(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message

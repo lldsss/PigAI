@@ -9,7 +9,14 @@ from .history import History
 
 INSTRUCTIONS = (
     "Ты PigAI, помощник в Telegram. Отвечай на языке пользователя. "
-    "Излагай понятно и используй обычный текст, который читается без форматирования Markdown. "
+    "Излагай понятно и оформляй ответ в Telegram Rich Markdown. Используй **жирный**, *курсив*, <u>подчёркивание</u>, "
+    "~~зачёркивание~~, ||спойлеры||, заголовки и списки по смыслу. "
+    "Многострочный код всегда помещай в отдельный блок с открывающей и закрывающей строкой из трёх обратных кавычек. "
+    "Указывай язык сразу после открывающих кавычек, если он известен. Пример:\n```python\nprint('Привет')\n```\n"
+    "Для коротких фрагментов используй одинарные обратные кавычки. "
+    "Формулы LaTeX в строке обрамляй $...$, а отдельные формулы — $$...$$. "
+    "Таблицы оформляй строками с вертикальными чертами, заголовком и строкой-разделителем из дефисов. "
+    "Оставляй пустую строку перед таблицей и пиши не более 20 столбцов. "
     "При анализе изображения сообщай о неразборчивых или неуверенно распознанных деталях. "
     "В истории доступны текстовые результаты анализа. Если нужен новый осмотр прежнего фото, попроси прислать его снова."
 )
@@ -33,7 +40,7 @@ class OpenAIService:
         self.client = client
         self.settings = settings
 
-    async def answer(self, history: History, prompt: str, image_url: str | None = None) -> str:
+    async def answer(self, history: History, prompt: str, image_url: str | None = None) -> tuple[str, bool]:
         messages: ResponseInputParam = []
         for user_text, bot_text in history:
             messages.append({"role": "user", "content": user_text})
@@ -50,11 +57,9 @@ class OpenAIService:
             store=False,
         )
         answer = answer_text(response)
-        if response.status == "incomplete" and answer:
-            return answer + "\n\nОтвет прервался. Попробуйте уточнить или сократить запрос."
         if not answer:
             raise ArtifactError("Ответ не получен. Попробуйте уточнить запрос.")
-        return answer
+        return answer, response.status == "incomplete"
 
     async def image(self, prompt: str) -> bytes:
         response = await self.client.images.generate(

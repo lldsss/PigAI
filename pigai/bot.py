@@ -11,11 +11,11 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 
 from .artifacts import FORMATS, ArtifactError, TableFile, artifact_name, render_table, render_text, resolve_pdf_font
 from .config import Settings
+from .history import History, remember_turn
 from .openai_service import OpenAIService, image_data_url
 
 LOG = logging.getLogger(__name__)
 IMAGE_LIMIT = 15 * 1024 * 1024
-HISTORY_SIZE = 12
 
 HELP = (
     "🐷 Я PigAI. Напиши вопрос или пришли фото с подписью.\n\n"
@@ -66,33 +66,39 @@ class PigAI:
             return
         async with context.user_data.setdefault("chat_lock", asyncio.Lock()):
             await message.reply_chat_action(ChatAction.TYPING)
-            history = context.user_data.get("history", [])
-            answer = await self.ai.answer(history, prompt)
-            await reply_in_parts(message, answer)
-            context.user_data["history"] = [
-                *history,
-                {"role": "user", "content": prompt},
-                {"role": "assistant", "content": answer},
-            ][-HISTORY_SIZE:]
+            await self.reply_and_remember(message, context, prompt)
 
     async def photo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
         attachment = message.photo[-1] if message.photo else message.document
         if attachment.file_size is not None and attachment.file_size > IMAGE_LIMIT:
             raise ArtifactError("Изображение больше 15 МБ. Пришли версию меньшего размера.")
-        await message.reply_chat_action(ChatAction.TYPING)
-        try:
-            telegram_file = await attachment.get_file()
-        except BadRequest as error:
-            if "file is too big" in str(error).lower():
-                raise ArtifactError("Изображение больше 15 МБ. Пришли версию меньшего размера.") from None
-            raise
-        data = await telegram_file.download_as_bytearray()
-        if len(data) > IMAGE_LIMIT:
-            raise ArtifactError("Изображение больше 15 МБ. Пришли версию меньшего размера.")
-        prompt = (message.caption or "").strip() or "Опиши, что на фото. Если видишь текст, перепиши его."
-        answer = await self.ai.answer([], prompt, image_data_url(data))
+        async with context.user_data.setdefault("chat_lock", asyncio.Lock()):
+            await message.reply_chat_action(ChatAction.TYPING)
+            try:
+                telegram_file = await attachment.get_file()
+            except BadRequest as error:
+                if "file is too big" in str(error).lower():
+                    raise ArtifactError("Изображение больше 15 МБ. Пришли версию меньшего размера.") from None
+                raise
+            data = await telegram_file.download_as_bytearray()
+            if len(data) > IMAGE_LIMIT:
+                raise ArtifactError("Изображение больше 15 МБ. Пришли версию меньшего размера.")
+            prompt = (message.caption or "").strip() or "Опиши, что на фото. Если видишь текст, перепиши его."
+            await self.reply_and_remember(message, context, prompt, image_data_url(data))
+
+    async def reply_and_remember(
+        self,
+        message: Message,
+        context: ContextTypes.DEFAULT_TYPE,
+        prompt: str,
+        image_url: str | None = None,
+    ) -> None:
+        history: History = context.user_data.get("history", [])
+        answer = await self.ai.answer(history, prompt, image_url)
         await reply_in_parts(message, answer)
+        history_prompt = f"[К сообщению было приложено фото] {prompt}" if image_url else prompt
+        context.user_data["history"] = remember_turn(history, history_prompt, answer)
 
     async def image(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message

@@ -5,11 +5,13 @@ from openai.types.responses import Response, ResponseInputContentParam, Response
 
 from .artifacts import TABLE_FORMATS, ArtifactError, TableFile, TextFile
 from .config import Settings
+from .history import History
 
 INSTRUCTIONS = (
     "Ты PigAI, помощник в Telegram. Отвечай на языке пользователя. "
     "Излагай понятно и используй обычный текст, который читается без форматирования Markdown. "
-    "При анализе изображения сообщай о неразборчивых или неуверенно распознанных деталях."
+    "При анализе изображения сообщай о неразборчивых или неуверенно распознанных деталях. "
+    "В истории доступны текстовые результаты анализа. Если нужен новый осмотр прежнего фото, попроси прислать его снова."
 )
 
 
@@ -31,7 +33,11 @@ class OpenAIService:
         self.client = client
         self.settings = settings
 
-    async def answer(self, history: ResponseInputParam, prompt: str, image_url: str | None = None) -> str:
+    async def answer(self, history: History, prompt: str, image_url: str | None = None) -> str:
+        messages: ResponseInputParam = []
+        for user_text, bot_text in history:
+            messages.append({"role": "user", "content": user_text})
+            messages.append({"role": "assistant", "phase": "final_answer", "content": bot_text})
         content: list[ResponseInputContentParam] = [{"type": "input_text", "text": prompt}]
         if image_url is not None:
             content.append({"type": "input_image", "image_url": image_url, "detail": "high"})
@@ -39,7 +45,7 @@ class OpenAIService:
             model=self.settings.model,
             reasoning={"effort": self.settings.reasoning_effort},
             instructions=INSTRUCTIONS,
-            input=[*history, {"role": "user", "content": content}],
+            input=[*messages, {"role": "user", "content": content}],
             max_output_tokens=6000,
             store=False,
         )

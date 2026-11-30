@@ -56,12 +56,11 @@ def artifact_name(name: str, extension: str) -> str:
     return f"{stem or 'pigai'}.{extension}"
 
 
-def resolve_pdf_font(configured: Path | None) -> Path:
-    candidates = (configured,) if configured is not None else DEFAULT_FONTS
-    for candidate in candidates:
+def resolve_pdf_font() -> Path:
+    for candidate in DEFAULT_FONTS:
         if candidate.is_file():
             return candidate
-    raise ArtifactError("Для PDF администратору нужно указать путь к TTF-шрифту в PDF_FONT_PATH.")
+    raise ArtifactError("Для PDF установите шрифт DejaVu Sans или Arial в стандартный системный каталог.")
 
 
 @lru_cache(maxsize=1)
@@ -118,7 +117,7 @@ def render_text(content: str, extension: str, pdf_font: Path | None) -> bytes:
             document.add_paragraph(line)
         document.save(output)
     else:
-        font_name = register_pdf_font(resolve_pdf_font(pdf_font))
+        font_name = register_pdf_font(pdf_font or resolve_pdf_font())
         body = ParagraphStyle("Body", fontName=font_name, fontSize=11, leading=16)
         story = [Paragraph(escape(line), body) if line.strip() else Spacer(1, 8) for line in lines]
         SimpleDocTemplate(output, pagesize=A4).build(story)

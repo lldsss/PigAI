@@ -14,7 +14,6 @@ from .config import Settings
 from .openai_service import OpenAIService, image_data_url
 
 LOG = logging.getLogger(__name__)
-PRIVATE_MESSAGE = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
 IMAGE_LIMIT = 15 * 1024 * 1024
 HISTORY_SIZE = 12
 
@@ -46,16 +45,8 @@ async def reply_in_parts(message: Message, text: str) -> None:
 
 
 class PigAI:
-    def __init__(self, ai: OpenAIService, settings: Settings):
+    def __init__(self, ai: OpenAIService):
         self.ai = ai
-        self.settings = settings
-
-    async def authorized(self, message: Message) -> bool:
-        allowed = self.settings.allowed_user_ids
-        if not allowed or (message.from_user and message.from_user.id in allowed):
-            return True
-        await message.reply_text("Доступ к PigAI ограничен. Узнать свой Telegram ID можно через /id.")
-        return False
 
     async def help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(HELP)
@@ -64,16 +55,12 @@ class PigAI:
         await update.message.reply_text(f"Твой Telegram ID: {update.effective_user.id}")
 
     async def reset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await self.authorized(update.message):
-            return
         async with context.user_data.setdefault("chat_lock", asyncio.Lock()):
             context.user_data.pop("history", None)
             await update.message.reply_text("Контекст переписки очищен.")
 
     async def chat(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
-        if not await self.authorized(message):
-            return
         prompt = message.text.strip()
         if not prompt:
             return
@@ -90,8 +77,6 @@ class PigAI:
 
     async def photo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
-        if not await self.authorized(message):
-            return
         attachment = message.photo[-1] if message.photo else message.document
         if attachment.file_size is not None and attachment.file_size > IMAGE_LIMIT:
             raise ArtifactError("Изображение больше 15 МБ. Пришли версию меньшего размера.")
@@ -111,8 +96,6 @@ class PigAI:
 
     async def image(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
-        if not await self.authorized(message):
-            return
         parts = message.text.split(maxsplit=1)
         if len(parts) < 2:
             await message.reply_text("Пример: /image акварельная свинка на Луне")
@@ -127,8 +110,6 @@ class PigAI:
 
     async def file(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
-        if not await self.authorized(message):
-            return
         parts = message.text.split(maxsplit=2)
         extension = parts[1].lower().lstrip(".") if len(parts) > 1 else ""
         if extension not in FORMATS or len(parts) < 3:
@@ -137,7 +118,7 @@ class PigAI:
             )
             return
 
-        font = resolve_pdf_font(self.settings.pdf_font_path) if extension == "pdf" else None
+        font = resolve_pdf_font() if extension == "pdf" else None
         await message.reply_text("Готовлю файл…")
         result = await self.ai.file(extension, parts[2])
         if isinstance(result, TableFile):
@@ -176,7 +157,10 @@ async def report_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 def build_application(settings: Settings, client: AsyncOpenAI) -> Application:
-    bot = PigAI(OpenAIService(client, settings), settings)
+    bot = PigAI(OpenAIService(client, settings))
+    allowed_message = (
+        filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE & filters.User(user_id=settings.allowed_user_ids)
+    )
 
     async def configure_commands(app: Application) -> None:
         await app.bot.set_my_commands([
@@ -199,13 +183,13 @@ def build_application(settings: Settings, client: AsyncOpenAI) -> Application:
         .post_shutdown(close_client)
         .build()
     )
-    app.add_handler(CommandHandler(["start", "help"], bot.help, filters=PRIVATE_MESSAGE))
-    app.add_handler(CommandHandler("id", bot.user_id, filters=PRIVATE_MESSAGE))
-    app.add_handler(CommandHandler("reset", bot.reset, filters=PRIVATE_MESSAGE))
-    app.add_handler(CommandHandler("image", bot.image, filters=PRIVATE_MESSAGE))
-    app.add_handler(CommandHandler("file", bot.file, filters=PRIVATE_MESSAGE))
-    app.add_handler(MessageHandler(PRIVATE_MESSAGE & filters.COMMAND, bot.unknown))
-    app.add_handler(MessageHandler(PRIVATE_MESSAGE & (filters.PHOTO | filters.Document.IMAGE), bot.photo))
-    app.add_handler(MessageHandler(PRIVATE_MESSAGE & filters.TEXT, bot.chat))
+    app.add_handler(CommandHandler(["start", "help"], bot.help, filters=allowed_message))
+    app.add_handler(CommandHandler("id", bot.user_id, filters=allowed_message))
+    app.add_handler(CommandHandler("reset", bot.reset, filters=allowed_message))
+    app.add_handler(CommandHandler("image", bot.image, filters=allowed_message))
+    app.add_handler(CommandHandler("file", bot.file, filters=allowed_message))
+    app.add_handler(MessageHandler(allowed_message & filters.COMMAND, bot.unknown))
+    app.add_handler(MessageHandler(allowed_message & (filters.PHOTO | filters.Document.IMAGE), bot.photo))
+    app.add_handler(MessageHandler(allowed_message & filters.TEXT, bot.chat))
     app.add_error_handler(report_error)
     return app

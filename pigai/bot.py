@@ -171,6 +171,7 @@ def build_application(settings: Settings, client: AsyncOpenAI) -> Application:
             BotCommand("reset", "Очистить контекст"),
             BotCommand("id", "Узнать свой Telegram ID"),
         ])
+        LOG.info("Telegram подключён: @%s (ID в списке доступа: %d)", app.bot.username, len(settings.allowed_user_ids))
 
     async def close_client(app: Application) -> None:
         await client.close()

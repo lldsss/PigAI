@@ -19,19 +19,19 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
-        token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        token = os.getenv("BOT_TOKEN", "").strip()
         key = os.getenv("OPENAI_API_KEY", "").strip()
         raw_ids = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").strip()
         missing = [
             name for name, value in (
-                ("TELEGRAM_BOT_TOKEN", token),
+                ("BOT_TOKEN", token),
                 ("OPENAI_API_KEY", key),
                 ("TELEGRAM_ALLOWED_USER_IDS", raw_ids),
             )
             if not value
         ]
         if missing:
-            raise ValueError(f"Укажите в .env: {', '.join(missing)}")
+            raise ValueError(f"Укажите переменные окружения: {', '.join(missing)}")
 
         parts = [part.strip() for part in raw_ids.split(",")]
         try:
